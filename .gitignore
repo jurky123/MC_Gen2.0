@@ -24,7 +24,12 @@ data/staging/
 data/processed/
 data/interim/
 data/catalogs/
+data/reference-20261107/
+data/flux2_t2i_items_v*/
+data/hdrepair_v5_v3_*.jsonl
 data/*.zip
+releases/
+mcgen-paired-production-*.zip
 *.mmap
 *.parquet
 *.npy

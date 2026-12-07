@@ -1,0 +1,27 @@
+{
+  "policy_version": "continuous-object-v3",
+  "run_items": 1000,
+  "assignment_items_per_lane": 100,
+  "packet_max_mib": 8,
+  "checkpoint_max_items": 25,
+  "checkpoint_max_mib": 18,
+  "lease_hours": 24,
+  "reference_mode": "rebuild",
+  "reference_blur_radius": 16,
+  "mc_sprite_gate": {
+    "min_fg_pixels": 12,
+    "min_unique_colors": 3,
+    "max_unique_colors_soft": 45,
+    "max_unique_colors_hard": 60,
+    "max_semi_transparent": 10
+  },
+  "vision_workers": {
+    "antigravity_subagent_model": "flash",
+    "forbid_models": ["flash_lite", "low-reasoning-vision"],
+    "require_canary_calibration": true,
+    "canary_min_major_recall": 0.85,
+    "canary_min_major_precision": 0.75,
+    "stratified_post_audit_ratio": 0.05
+  },
+  "note": "Planning defaults only; no model calls occur from this file."
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MC Gen 配对数据生产 v2"
+  short_description: "像素硬质检、纯MC盲标隔离、Hydrogen并发审计与MCP共享队列生产"
+  default_prompt: "使用 $mcgen-paired-production 执行像素质检、纯MC盲标、高清配对评审或发布校验。"

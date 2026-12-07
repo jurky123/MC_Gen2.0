@@ -1,0 +1,25 @@
+{
+  "audit_date": "2026-12-07",
+  "policy_version": "continuous-object-v3",
+  "total_raw_items": 4562,
+  "auto_dropped_monochrome": 9,
+  "hydrogen_visual_rejected": 44,
+  "total_kept_golden": 4509,
+  "v3_deterministic_validator_pass_count": 4509,
+  "v3_deterministic_validator_fail_count": 0,
+  "canary_calibration": {
+    "items": 8,
+    "passed": 8,
+    "model": "flash (Hydrogen)"
+  },
+  "post_cleaning_stratified_manual_audit": {
+    "sample_size": 24,
+    "strata": 7,
+    "major_caption_errors": 0,
+    "major_rate": 0.0,
+    "hd_leak_hallucinations": 0,
+    "meta_leakage": 0,
+    "alpha_hole_contradictions": 0,
+    "verdict": "PASSED (0/24 major errors, <= 3% gate)"
+  }
+}

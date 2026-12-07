@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "MC_Gen v2 canonical sample",
+  "type": "object",
+  "required": [
+    "id",
+    "mode",
+    "asset_type",
+    "name_en",
+    "name_zh",
+    "generation_prompt",
+    "provenance"
+  ],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["mc_to_hd", "hd_to_mc"] },
+    "asset_type": { "enum": ["item_icon", "texture"] },
+    "name_en": { "type": "string", "minLength": 1 },
+    "name_zh": { "type": "string", "minLength": 1 },
+    "generation_prompt": { "type": "string", "minLength": 1 },
+    "source_mc": {
+      "type": "string",
+      "description": "Path to a native 16x16 RGBA PNG that passes mc_sprite_audit."
+    },
+    "source_hd": { "type": "string" },
+    "source_caption_en": {
+      "type": "string",
+      "description": "Blind-observed MC16 English object description (12-40 words, no HD leakage, no meta-framing)."
+    },
+    "source_caption_zh": { "type": "string" },
+    "hd_object_description_en": {
+      "type": "string",
+      "description": "Independent physical-object description for continuous HD generation (>=20 words)."
+    },
+    "hd_object_description_zh": { "type": "string" },
+    "provenance": {
+      "type": "object",
+      "description": "Source lineage, prompt_policy_version (continuous-object-v3), blind_mc_verified flag, and reference_blur_radius (default 16)."
+    },
+    "group_id": { "type": "string" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "mc_to_hd" } } },
+      "then": { "required": ["source_mc"] }
+    }
+  ],
+  "additionalProperties": true
+}

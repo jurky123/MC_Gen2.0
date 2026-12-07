@@ -70,10 +70,19 @@ mcgen sample --checkpoint checkpoints/mcgen-coarse-step8400.pt \
 
 ## 最新 MC/HD 配对数据
 
-| 发布 | 配对数 |
-| --- | --- |
-| 通用合集 HDRepair v5 | 3,592 主集 / 3,685 含历史试验 |
-| 变体矩阵 HDRepair v3 | 970（198 首批 + 772 追加） |
+| 发布 | 配对 / 样本数 | 说明 |
+| --- | --- | --- |
+| **黄金纯 MC 盲标 T2I 训练集 (`data/flux2_t2i_items_v2.zip`)** | **4,509**（4,284 训练 / 225 零泄漏验证，3.94 MiB） | 基于 HDRepair v5 + v3 全量 4 视角纯 MC 盲标重写与像素质检（剔除 53 条单色/破洞/模糊脏图，0% HD 幻觉泄露，24 条跨 7 批次人工抽检 0/24 严重错误），开箱即用于 `FLUX.2-klein-base-4B` 微调 |
+| 盲标双语标注 Overlay (`data/hdrepair_v5_v3_blind_mc_captions_v2.jsonl`) | 4,509 | 全量重写的中英短名 + 12–36 词纯 MC16 实图描述 + 剔除清单 (`hdrepair_v5_v3_rejected_sprites_v2.jsonl`) 与验收回执 (`stratified_post_audit_v2.json`) |
+| 通用合集 HDRepair v5 | 3,592 主集 / 3,685 含历史试验 | 原始 HD/MC 配对发布包 |
+| 变体矩阵 HDRepair v3 | 970（198 首批 + 772 追加） | 变体矩阵 HD/MC 配对发布包 |
+
+快速下载黄金盲标训练集（仅 3.94 MiB）：
+
+```bash
+hf download Risposta/MC_Gen --repo-type dataset --include "data/flux2_t2i_items_v2.zip" --local-dir .
+unzip -q -o data/flux2_t2i_items_v2.zip -d data/
+```
 
 数据用途、训练索引、修复与隔离统计、下载链接和 SHA-256 见[配对数据发布说明](releases/README.md)。两份 ZIP 独立发布，跨包合并需去重。
 

@@ -56,21 +56,38 @@ PYTHONPATH=src python scripts/flux2_pixel/train_flux2_t2i_lora.py \
   --adam8bit --text-encoder-8bit
 ```
 
-## 本机 8GB GPU 快速推理（如 RTX 4060 Laptop）
+## 本机 8GB GPU 推理实测（RTX 4060 Laptop 8GB）
 
-将训好的 `lora_ema_latest/` 放到 `checkpoints/flux2_t2i_lora/` 后直接运行（自动启用 sequential CPU offload，并支持加载到 4 步蒸馏版 `black-forest-labs/FLUX.2-klein-4B`）：
+已发布 `step 3000` EMA LoRA 权重：[`checkpoints/flux2-klein-t2i-v2-step3000`](https://huggingface.co/datasets/Risposta/MC_Gen/tree/main/checkpoints/flux2-klein-t2i-v2-step3000)（服务器 24 步验证 `mean_inner_cell_std = 0.6718`）。
+
+`infer_local.py` 已内置 **两阶段低显存管线（自动释放 Qwen3 内存）+ 单层 GPU LoRA 融合 + 合并 `[pos, neg]` 批处理 CFG + Windows/Linux 中文字体画廊**，本机 RTX 4060 实测对比：
+
+| 推理模式 | 网格纯度 `mean_inner_cell_std` ↓ | 峰值显存 | 单张耗时 | 推荐场景 |
+| :--- | :---: | :---: | :---: | :--- |
+| **无蒸馏 `FLUX.2-klein-base-4B`（24 步 CFG 4.0, `scale=1.0`）** | **`0.8080`**（零杂边成品） | `3.34 GB` | `44.5s`（`batch=4`） | 最高画质成品导出 |
+| 4 步蒸馏 `FLUX.2-klein-4B`（4 步 CFG 1.0, `scale=1.7~2.0`） | `4.7648` | `2.54 GB` | `7.9s` | 快速抽卡预览（原生 4 步 `std < 1.0` 见下方 v3 蒸馏规划） |
 
 ```bash
+# 1) 无蒸馏满血成品模式（24 步 CFG=4.0，推荐）
 PYTHONPATH=src python scripts/flux2_pixel/infer_local.py \
-  --lora checkpoints/flux2_t2i_lora \
-  --model-id black-forest-labs/FLUX.2-klein-4B \
-  --steps 4 --guidance 1.0 \
+  --lora checkpoints/flux2-klein-t2i-v2-step3000/lora_ema_latest \
+  --model-id black-forest-labs/FLUX.2-klein-base-4B \
+  --steps 24 --guidance 4.0 --lora-scale 1.0 \
   --prompt "赛博朋克机械蜂蜜锤" \
-  --out outputs/hammer_16.png
+  --out outputs/hammer_base_16.png
+
+# 2) 4 步蒸馏快速预览模式（8 秒/张，建议 lora-scale 1.75）
+PYTHONPATH=src python scripts/flux2_pixel/infer_local.py \
+  --lora checkpoints/flux2-klein-t2i-v2-step3000/lora_ema_latest \
+  --model-id black-forest-labs/FLUX.2-klein-4B \
+  --steps 4 --guidance 1.0 --lora-scale 1.75 \
+  --prompt "赛博朋克机械蜂蜜锤" \
+  --out outputs/hammer_4step_16.png
 ```
 
 ## 相关文件
 
+- **下一步规划（v3 扩充数据 + 4 步一体化蒸馏）**：[`docs/FLUX2_V3_EXPANSION_AND_4STEP_DISTILL_PLAN.md`](../../docs/FLUX2_V3_EXPANSION_AND_4STEP_DISTILL_PLAN.md)
 - 编解码器：`src/mcgen/flux2_pixel.py`（单元测试：`tests/test_flux2_pixel.py`）
 - 数据构建：`scripts/flux2_pixel/prepare_t2i_dataset.py`
 - 训练脚本：`scripts/flux2_pixel/train_flux2_t2i_lora.py`

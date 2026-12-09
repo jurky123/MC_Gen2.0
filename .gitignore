@@ -63,6 +63,7 @@ hf_home/
 # ── Runtime outputs ───────────────────────────────────
 outputs/*
 !outputs/.gitkeep
+evaluations/
 *.log
 logs/
 

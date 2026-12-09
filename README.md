@@ -195,7 +195,8 @@ flowchart LR
 | --- | --- |
 | [Hugging Face 权重目录](https://huggingface.co/datasets/Risposta/MC_Gen/tree/main/checkpoints/coarse-step8400) | `coarse-step8400` 权重与校验文件 |
 | [Hugging Face 数据仓库](https://huggingface.co/datasets/Risposta/MC_Gen) | 完整训练数据集与历史检查点（含清洗后 `data/flux2_t2i_items_v2.zip`） |
-| [`scripts/flux2_pixel/README.md`](scripts/flux2_pixel/README.md) | **FLUX.2-klein-base-4B 16×16 像素物品 LoRA** 任意 GPU 服务器一键训练与 8GB 本机推理指南 |
+| [`scripts/flux2_pixel/README.md`](scripts/flux2_pixel/README.md) | **FLUX.2-klein-base-4B 16×16 像素物品 LoRA** 任意 GPU 服务器一键训练与 8GB 本机推理指南（已发布 [`step 3000` 权重](https://huggingface.co/datasets/Risposta/MC_Gen/tree/main/checkpoints/flux2-klein-t2i-v2-step3000)） |
+| [`docs/FLUX2_V3_EXPANSION_AND_4STEP_DISTILL_PLAN.md`](docs/FLUX2_V3_EXPANSION_AND_4STEP_DISTILL_PLAN.md) | **v3 数据集扩充（4.5K → 25K~40K）与 4 步一体化蒸馏规划**（含 RTX 4060 无蒸馏 vs 4 步实测对比与三阶段蒸馏路线图） |
 | [`notebooks/MC_Gen_FLUX2_Klein_T2I_Colab.ipynb`](notebooks/MC_Gen_FLUX2_Klein_T2I_Colab.ipynb) | Colab Pro（A100/L4）一键训练 Notebook（自动拉取 HF `flux2_t2i_items_v2.zip`） |
 | [`docs/data-releases.md`](docs/data-releases.md) | HDRepair v5 通用合集 & v3 变体矩阵发布说明与 SHA-256 |
 | [`examples/showcase_candidates_8400/README.md`](examples/showcase_candidates_8400/README.md) | 8,400 步模型 200 文生图 + 200 图生图候选画廊 |

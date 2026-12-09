@@ -33,9 +33,12 @@ if (ROOT / "src").is_dir():
 from mcgen.flux2_pixel import (  # noqa: E402
     DEFAULT_CANVAS_SIZE,
     DEFAULT_TRIGGER,
+    TieredAnnealingSampler,
+    compute_empirical_mu,
     extract_native_16x16,
     format_t2i_prompt,
     grid_purity_metrics,
+    load_ui_font,
     render_grid_target,
     upscale_nearest,
 )
@@ -58,19 +61,6 @@ LORA_TARGET_SUFFIXES = (
     "ff_context.linear_in",
     "ff_context.linear_out",
 )
-
-
-def compute_empirical_mu(image_seq_len: int, num_steps: int = 28) -> float:
-    """Matches diffusers Flux2KleinPipeline empirical shift for FlowMatch scheduling."""
-    a1, b1 = 8.73809524e-05, 1.89833333
-    a2, b2 = 0.00016927, 0.45666666
-    if image_seq_len > 4300:
-        return float(a2 * image_seq_len + b2)
-    m_200 = a2 * image_seq_len + b2
-    m_10 = a1 * image_seq_len + b1
-    a = (m_200 - m_10) / 190.0
-    b = m_200 - 200.0 * a
-    return float(a * num_steps + b)
 
 
 def find_lora_target_modules(transformer: torch.nn.Module) -> list[str]:
@@ -176,6 +166,29 @@ def pil_to_vae_tensor(img: Image.Image) -> torch.Tensor:
     return torch.from_numpy(arr).permute(2, 0, 1)
 
 
+class MemmapLatentStore:
+    """Zero-RAM-overhead bf16 latent store backed by numpy uint16 memmap (ideal for 25K+ v3 datasets)."""
+
+    def __init__(self, path: Path, shape: tuple[int, ...], mode: str = "r"):
+        self.path = path
+        self.shape = tuple(shape)
+        self.mm = np.memmap(path, dtype=np.uint16, mode=mode, shape=self.shape)
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        arr = np.array(self.mm[idx], dtype=np.uint16, copy=True)
+        return torch.from_numpy(arr).view(torch.bfloat16)
+
+    def write_slice(self, start: int, end: int, tensor_bf16: torch.Tensor):
+        u16 = tensor_bf16.detach().to(device="cpu", dtype=torch.bfloat16).contiguous().view(torch.uint16).numpy()
+        self.mm[start:end] = u16
+
+    def flush(self):
+        self.mm.flush()
+
+
 @torch.no_grad()
 def build_or_load_latent_cache(
     pipe,
@@ -186,8 +199,57 @@ def build_or_load_latent_cache(
     device: str,
     dtype: torch.dtype,
     batch_size: int = 32,
-) -> tuple[torch.Tensor, torch.Tensor]:
+    use_mmap: bool = False,
+):
     """Pre-encode all 512x512 grid-locked training images (+ horizontal flips) once."""
+    if use_mmap:
+        meta_path = cache_path.with_suffix(".mmap.json")
+        orig_mm_path = cache_path.with_suffix(".orig.bf16.mmap")
+        flip_mm_path = cache_path.with_suffix(".flip.bf16.mmap")
+        if meta_path.is_file() and orig_mm_path.is_file() and flip_mm_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("resolution") == resolution and meta.get("count") == len(rows):
+                shape = tuple(meta["shape"])
+                print(f"Loaded memmap latent cache: shape={shape} -> {orig_mm_path.name}", flush=True)
+                return MemmapLatentStore(orig_mm_path, shape, "r"), MemmapLatentStore(flip_mm_path, shape, "r")
+            print("Memmap cache mismatch; recomputing VAE latents...", flush=True)
+
+        print(f"Encoding {len(rows)} grid-locked {resolution}x{resolution} targets into memmap cache...", flush=True)
+        pipe.vae.to(device=device, dtype=dtype)
+        pipe.vae.eval()
+        t0 = time.time()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        orig_store = flip_store = None
+        full_shape = None
+        for start in range(0, len(rows), batch_size):
+            sub = rows[start : start + batch_size]
+            orig_imgs, flip_imgs = [], []
+            for r in sub:
+                im16 = Image.open(data_dir / r["image"]).convert("RGBA")
+                grid = render_grid_target(im16, canvas_size=resolution)
+                orig_imgs.append(pil_to_vae_tensor(grid))
+                flip_imgs.append(pil_to_vae_tensor(grid.transpose(Image.Transpose.FLIP_LEFT_RIGHT)))
+            x_orig = torch.stack(orig_imgs).to(device=device, dtype=dtype)
+            x_flip = torch.stack(flip_imgs).to(device=device, dtype=dtype)
+            lat_orig = pipe._encode_vae_image(image=x_orig, generator=None).to(device="cpu", dtype=torch.bfloat16)
+            lat_flip = pipe._encode_vae_image(image=x_flip, generator=None).to(device="cpu", dtype=torch.bfloat16)
+            if orig_store is None:
+                full_shape = (len(rows),) + tuple(lat_orig.shape[1:])
+                orig_store = MemmapLatentStore(orig_mm_path, full_shape, "w+")
+                flip_store = MemmapLatentStore(flip_mm_path, full_shape, "w+")
+            orig_store.write_slice(start, start + len(sub), lat_orig)
+            flip_store.write_slice(start, start + len(sub), lat_flip)
+            if (start // batch_size) % 40 == 0 or start + batch_size >= len(rows):
+                print(f"  VAE memmap cached {min(start + batch_size, len(rows))}/{len(rows)} ({time.time() - t0:.1f}s)", flush=True)
+        orig_store.flush()
+        flip_store.flush()
+        meta_path.write_text(
+            json.dumps({"resolution": resolution, "count": len(rows), "shape": list(full_shape)}, indent=2),
+            encoding="utf-8",
+        )
+        print(f"Saved memmap latent cache -> {orig_mm_path} ({orig_mm_path.stat().st_size / 1e9:.2f} GB x2)", flush=True)
+        return MemmapLatentStore(orig_mm_path, full_shape, "r"), MemmapLatentStore(flip_mm_path, full_shape, "r")
+
     if cache_path.exists():
         print(f"Loading cached VAE latents from {cache_path}...", flush=True)
         blob = torch.load(cache_path, map_location="cpu", weights_only=True)
@@ -262,10 +324,17 @@ def run_validation(
     selected = val_prompts[:num_samples]
     cols = 4
     rows_n = math.ceil(len(selected) / cols)
-    cell_w, cell_h = 280, 175
-    sheet = Image.new("RGB", (cols * cell_w + 16, rows_n * cell_h + 36), (18, 20, 26))
+    cell_w, cell_h = 280, 180
+    sheet = Image.new("RGB", (cols * cell_w + 16, rows_n * cell_h + 40), (18, 20, 26))
     draw = ImageDraw.Draw(sheet)
-    draw.text((12, 10), f"FLUX.2-klein T2I LoRA — step {step} | left: raw {resolution}px, right: extracted 16x16 (8x)", fill=(235, 240, 250))
+    font_title = load_ui_font(14)
+    font_label = load_ui_font(12)
+    draw.text(
+        (12, 10),
+        f"FLUX.2-klein T2I LoRA — step {step} | left: raw {resolution}px, right: extracted 16x16 (8x)",
+        fill=(235, 240, 250),
+        font=font_title,
+    )
 
     neg_embeds, _ = pipe.encode_prompt([""], device=device, max_sequence_length=160)
     neg_embeds = neg_embeds.to(dtype=dtype)
@@ -297,16 +366,16 @@ def run_validation(
 
         # Paste raw (resized 128) + extracted preview on checkerboard
         r, c = divmod(idx, cols)
-        x0, y0 = 12 + c * cell_w, 34 + r * cell_h
+        x0, y0 = 12 + c * cell_w, 38 + r * cell_h
         raw_thumb = raw_img.resize((128, 128), Image.Resampling.NEAREST)
         comp = bg_check.copy()
         comp.paste(preview, (0, 0), mask=preview.getchannel("A"))
         sheet.paste(raw_thumb, (x0, y0))
         sheet.paste(comp, (x0 + 134, y0))
         label = f"{item['tag']} (std={metrics['inner_cell_std']:.1f})"
-        short_p = item["prompt"][:36]
-        draw.text((x0, y0 + 132), label, fill=(170, 220, 255))
-        draw.text((x0, y0 + 148), short_p, fill=(210, 215, 225))
+        short_p = item["prompt"][:26]
+        draw.text((x0, y0 + 132), label, fill=(170, 220, 255), font=font_label)
+        draw.text((x0, y0 + 150), short_p, fill=(210, 215, 225), font=font_label)
 
     sheet.save(val_dir / "contact_sheet.png")
     mean_std = float(np.mean(purities)) if purities else 0.0
@@ -357,6 +426,10 @@ def main():
     ap.add_argument("--log-every", type=int, default=20)
     ap.add_argument("--adam8bit", action="store_true", help="Use bitsandbytes AdamW8bit (recommended for 24GB L4)")
     ap.add_argument("--text-encoder-8bit", action="store_true", help="Load Qwen3 text encoder in 8-bit (saves ~4GB VRAM on L4)")
+    ap.add_argument("--gold-prob", type=float, default=0.70, help="Tier-A Gold sampling probability before annealing (v3 two-tier)")
+    ap.add_argument("--anneal-start-frac", type=float, default=0.75, help="Fraction of steps after which Gold prob anneals upward")
+    ap.add_argument("--anneal-gold-prob", type=float, default=0.90, help="Target Gold sampling probability at end of training")
+    ap.add_argument("--latent-mmap", action="store_true", help="Force disk-backed memmap VAE cache (auto on >8000 items)")
     ap.add_argument("--resume", action="store_true", help="Resume from <out>/resume_state.pt if present")
     ap.add_argument("--seed", type=int, default=20261205)
     ap.add_argument("--device", default="cuda")
@@ -368,7 +441,17 @@ def main():
 
     train_rows = [json.loads(l) for l in (args.data_dir / "train.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     val_prompts = json.loads((args.data_dir / "val_prompts.json").read_text(encoding="utf-8"))
-    print(f"Loaded {len(train_rows)} training items, {len(val_prompts)} validation prompts.", flush=True)
+    sampler = TieredAnnealingSampler(
+        train_rows,
+        gold_prob=args.gold_prob,
+        anneal_start_frac=args.anneal_start_frac,
+        anneal_gold_prob=args.anneal_gold_prob,
+    )
+    print(
+        f"Loaded {len(train_rows)} training items (gold={len(sampler.gold_idx)}, silver={len(sampler.silver_idx)}), "
+        f"{len(val_prompts)} validation prompts.",
+        flush=True,
+    )
 
     from diffusers import Flux2KleinPipeline
     from peft import LoraConfig, get_peft_model
@@ -379,9 +462,10 @@ def main():
     pipe.set_progress_bar_config(disable=True)
 
     # Step 1: Pre-cache VAE latents on GPU, then move VAE to CPU to free VRAM
+    use_mmap = args.latent_mmap or (len(train_rows) > 8000)
     cache_path = args.out / f"vae_latents_{args.resolution}.pt"
     lat_orig, lat_flip = build_or_load_latent_cache(
-        pipe, args.data_dir, train_rows, cache_path, args.resolution, args.device, dtype
+        pipe, args.data_dir, train_rows, cache_path, args.resolution, args.device, dtype, use_mmap=use_mmap
     )
     pipe.vae.requires_grad_(False)
     pipe.vae.to("cpu")
@@ -499,7 +583,7 @@ def main():
         step_loss = 0.0
 
         for _ in range(args.grad_accum):
-            indices = [rng.randrange(n_train) for _ in range(args.batch_size)]
+            indices = sampler.sample_batch(args.batch_size, step, args.steps, rng)
             prompts = []
             x0_list = []
             for idx in indices:
@@ -578,6 +662,7 @@ def main():
                 "loss": round(avg_loss, 5),
                 "grad_norm": round(grad_norm, 4),
                 "lr": round(cur_lr, 7),
+                "gold_prob": round(sampler.current_gold_prob(step, args.steps), 3),
                 "sec_per_step": round(sps, 2),
                 "eta_min": round(eta_min, 1),
             }
@@ -585,7 +670,7 @@ def main():
                 mf.write(json.dumps(row_log) + "\n")
             print(
                 f"step {step:5d}/{args.steps} | loss={avg_loss:.4f} | grad={grad_norm:.3f} | "
-                f"lr={cur_lr:.2e} | {sps:.2f}s/step | ETA {eta_min:.1f}m",
+                f"lr={cur_lr:.2e} | gp={row_log['gold_prob']:.2f} | {sps:.2f}s/step | ETA {eta_min:.1f}m",
                 flush=True,
             )
 

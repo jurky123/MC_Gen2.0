@@ -9,9 +9,12 @@ Design:
   4-connected border flood-fill (tolerant) + strict interior hole removal.
 """
 from collections import deque
+import math
+from pathlib import Path
+import random
 import re
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFont
 
 DEFAULT_KEY_RGB = (255, 0, 255)
 DEFAULT_CANVAS_SIZE = 512
@@ -178,3 +181,140 @@ def upscale_nearest(rgba_16: Image.Image | np.ndarray, scale: int = 8) -> Image.
     """Nearest-neighbor preview upscale preserving RGBA."""
     im = Image.fromarray(to_native_16x16(rgba_16), mode="RGBA")
     return im.resize((16 * scale, 16 * scale), Image.Resampling.NEAREST)
+
+
+CJK_FONT_CANDIDATES = (
+    "C:/Windows/Fonts/msyh.ttc",
+    "C:/Windows/Fonts/simhei.ttf",
+    "C:/Windows/Fonts/simsun.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+)
+
+
+def load_ui_font(size: int = 12) -> ImageFont.ImageFont:
+    """Load a CJK-capable TrueType font for validation contact sheets across Windows/Linux/macOS."""
+    for path in CJK_FONT_CANDIDATES:
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def compute_empirical_mu(image_seq_len: int, num_steps: int = 28) -> float:
+    """Matches diffusers Flux2KleinPipeline empirical shift for FlowMatch scheduling."""
+    a1, b1 = 8.73809524e-05, 1.89833333
+    a2, b2 = 0.00016927, 0.45666666
+    if image_seq_len > 4300:
+        return float(a2 * image_seq_len + b2)
+    m_200 = a2 * image_seq_len + b2
+    m_10 = a1 * image_seq_len + b1
+    a = (m_200 - m_10) / 190.0
+    b = m_200 - 200.0 * a
+    return float(a * num_steps + b)
+
+
+def distilled_step_sigmas(resolution: int = DEFAULT_CANVAS_SIZE, num_steps: int = 4) -> list[float]:
+    """Return exact FlowMatchEulerDiscreteScheduler shifted sigmas (length num_steps + 1, ending in 0.0)."""
+    seq_len = (resolution // 16) ** 2
+    mu = compute_empirical_mu(image_seq_len=seq_len, num_steps=num_steps)
+    exp_mu = math.exp(mu)
+    base = np.linspace(1.0, 1.0 / num_steps, num_steps, dtype=np.float64)
+    shifted = []
+    for t in base:
+        if t >= 1.0:
+            shifted.append(1.0)
+        else:
+            shifted.append(float(exp_mu / (exp_mu + (1.0 / t - 1.0))))
+    shifted.append(0.0)
+    return shifted
+
+
+class TieredAnnealingSampler:
+    """Two-tier (gold/silver) index sampler with optional late-stage quality annealing.
+
+    Backward compatible: if all rows share a single tier, samples uniformly.
+    """
+
+    def __init__(
+        self,
+        rows: list[dict],
+        gold_prob: float = 0.70,
+        anneal_start_frac: float = 0.75,
+        anneal_gold_prob: float = 0.90,
+    ):
+        self.total = len(rows)
+        self.gold_idx = [i for i, r in enumerate(rows) if r.get("tier", "gold") != "silver"]
+        self.silver_idx = [i for i, r in enumerate(rows) if r.get("tier", "gold") == "silver"]
+        self.gold_prob = float(gold_prob)
+        self.anneal_start_frac = float(anneal_start_frac)
+        self.anneal_gold_prob = float(anneal_gold_prob)
+
+    @property
+    def has_both_tiers(self) -> bool:
+        return bool(self.gold_idx) and bool(self.silver_idx)
+
+    def current_gold_prob(self, step: int, total_steps: int) -> float:
+        if not self.has_both_tiers:
+            return 1.0 if self.gold_idx else 0.0
+        frac = step / max(1, total_steps)
+        if frac <= self.anneal_start_frac:
+            return self.gold_prob
+        ramp = (frac - self.anneal_start_frac) / max(1e-6, 1.0 - self.anneal_start_frac)
+        ramp = min(1.0, max(0.0, ramp))
+        return self.gold_prob + ramp * (self.anneal_gold_prob - self.gold_prob)
+
+    def sample_batch(self, batch_size: int, step: int, total_steps: int, rng: random.Random) -> list[int]:
+        if not self.has_both_tiers:
+            return [rng.randrange(self.total) for _ in range(batch_size)]
+        gp = self.current_gold_prob(step, total_steps)
+        out = []
+        for _ in range(batch_size):
+            if rng.random() < gp:
+                out.append(self.gold_idx[rng.randrange(len(self.gold_idx))])
+            else:
+                out.append(self.silver_idx[rng.randrange(len(self.silver_idx))])
+        return out
+
+
+def differentiable_grid_flatness_loss(
+    rgb_tensor,
+    inner_margin_frac: float = 0.1875,
+    full_cell_weight: float = 0.15,
+):
+    """Differentiable 16x16 intra-cell variance loss for decoded RGB tensors (B, 3, H, W).
+
+    Works in any linear scale (e.g. VAE output in [-1, 1]); penalizes intra-cell variance
+    inside each 16x16 block's inner core (directly optimizing `inner_cell_std -> 0`) plus
+    a light full-cell flatness term to sharpen exact block edges.
+    """
+    b, c, h, w = rgb_tensor.shape
+    if h != w or h % 16 != 0:
+        raise ValueError(f"expected square tensor with H=W multiple of 16, got {(h, w)}")
+    cell = h // 16
+    margin = max(0, min(cell // 3, int(round(cell * inner_margin_frac))))
+    hi = cell - margin if margin > 0 else cell
+
+    # (B, C, 16, cell, 16, cell) -> (B, C, 16, 16, cell, cell)
+    blocks = rgb_tensor.float().view(b, c, 16, cell, 16, cell).permute(0, 1, 2, 4, 3, 5)
+    cores = blocks[:, :, :, :, margin:hi, margin:hi]
+
+    core_var = cores.var(dim=(-2, -1), unbiased=False).mean()
+    if full_cell_weight > 0.0 and margin > 0:
+        full_var = blocks.var(dim=(-2, -1), unbiased=False).mean()
+        return core_var + float(full_cell_weight) * full_var
+    return core_var
+
+
+def sample_packed_noise(seed: int, seq_len: int, packed_ch: int, device, dtype):
+    """Deterministic packed Gaussian latent z_1 shared between Stage 2 trajectory cache and Stage 3 distillation."""
+    import torch
+
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    z1 = torch.randn((1, seq_len, packed_ch), generator=gen, dtype=torch.float32)
+    return z1.to(device=device, dtype=dtype)
